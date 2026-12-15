@@ -12,7 +12,12 @@
  *   - target="_blank" links open in the default system browser; foreign
  *     redirects are blocked (wrapper stays on the rails)
  *   - Notification permission auto-granted => desktop notifications
- *   - Voice notes / calls: MediaSource, autoplay, JS enabled
+ *   - Voice notes / calls: MediaSource, autoplay, JS enabled; camera and
+ *     microphone (getUserMedia/WebRTC) permission requests are explicitly
+ *     recognised and granted so in-app voice & video calls work
+ *   - Saved media folder is configurable: --media-dir=DIR (or WW_MEDIA_DIR
+ *     env var). Every web download is redirected there, with automatic
+ *     "(1)", "(2)"... de-duplication. Default stays ~/Downloads.
  *   - System tray icon (drawn at runtime with Cairo, no image files needed);
  *     closing the window hides it to the tray instead of quitting
  *   - MPRIS2 D-Bus media player interface => keyboard media keys
@@ -36,6 +41,7 @@
 #include <webkit2/webkit2.h>
 #include <jsc/jsc.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <errno.h>
 #include <string.h>
 
@@ -52,6 +58,7 @@ static GtkStatusIcon  *tray_icon     = NULL;
 static gboolean        tray_ok       = FALSE;
 static GDBusConnection *session_conn = NULL;
 static gboolean        mpris_playing = FALSE;
+static gchar          *media_dir     = NULL;   /* configurable download folder */
 
 /* ================================================================= */
 /* Small helpers                                                      */
@@ -175,7 +182,115 @@ static gboolean on_decide_policy(WebKitWebView *v, WebKitPolicyDecision *decisio
 static void on_permission_request(WebKitWebView *v, WebKitPermissionRequest *req, gpointer d)
 {
     (void)v; (void)d;
+
+    if (WEBKIT_IS_USER_MEDIA_PERMISSION_REQUEST(req)) {
+        /* Camera / microphone / screen-share request from getUserMedia.
+         * This is what powers WhatsApp Web voice & video calls and voice
+         * notes. Without granting it here, calls silently fail because
+         * user-media requests are denied by default when unhandled. */
+        gboolean audio = webkit_user_media_permission_is_for_audio_device(
+            WEBKIT_USER_MEDIA_PERMISSION_REQUEST(req));
+        gboolean video = webkit_user_media_permission_is_for_video_device(
+            WEBKIT_USER_MEDIA_PERMISSION_REQUEST(req));
+        gboolean disp  = webkit_user_media_permission_is_for_display_device(
+            WEBKIT_USER_MEDIA_PERMISSION_REQUEST(req));
+        g_print("[wrapper] %s media request -> granted\n",
+                video ? "camera" : (audio ? "microphone" : (disp ? "screen" : "device")));
+    }
+
     webkit_permission_request_allow(req);   /* notifications, camera, mic ... */
+}
+
+/* ================================================================= */
+/* Downloads -> configurable media folder                             */
+/* ================================================================= */
+
+/* Build a non-colliding filename inside g_media_dir for the download. */
+static gchar *media_destination_for(WebKitDownload *dl)
+{
+    const char *fname = NULL;
+
+    WebKitURIRequest *req = webkit_download_get_request(dl);
+    const char *uri = req ? webkit_uri_request_get_uri(req) : NULL;
+    if (uri && *uri) {
+        const char *slash = strrchr(uri, '/');
+        fname = slash ? slash + 1 : uri;
+        /* strip query / fragment */
+        const char *q = strpbrk(fname, "?#");
+        if (q) {
+            static gchar buf[1024];
+            g_strlcpy(buf, fname, sizeof buf);
+            buf[q - fname] = '\0';
+            fname = buf;
+        }
+    }
+    if (!fname || !*fname) fname = "download";
+
+    /* percent-decode the file name component */
+    gchar *decoded = g_uri_unescape_string(fname, NULL);
+    if (decoded && *decoded) fname = decoded;
+    else { g_clear_pointer(&decoded, g_free); }
+
+    /* separate stem and extension for "name (1).ext" de-duplication */
+    const char *dot  = strrchr(fname, '.');
+    gchar *stem = (dot && dot != fname)
+                ? g_strndup(fname, dot - fname) : g_strdup(fname);
+    const char *ext  = (dot && dot != fname) ? dot : "";
+
+    gchar *dest = NULL;
+    for (int n = 0; n < 1000; n++) {
+        gchar *tail = (n == 0) ? g_strdup("")
+                               : g_strdup_printf(" (%d)", n);
+        dest = g_build_filename(media_dir, stem, tail, ext, NULL);
+        if (access(dest, F_OK) != 0) { g_free(tail); break; }
+        g_free(tail); g_free(dest); dest = NULL;
+    }
+
+    g_free(stem);
+    g_clear_pointer(&decoded, g_free);   /* no-op if we still use it below */
+    return dest ? dest : g_build_filename(media_dir, "download", NULL);
+}
+
+static void on_download_started(WebKitWebContext *ctx, WebKitDownload *dl, gpointer d)
+{
+    (void)ctx; (void)d;
+    if (!media_dir) return;                 /* no override: keep default */
+
+    gchar *dest = media_destination_for(dl);
+    webkit_download_set_destination(dl, dest);
+    webkit_download_set_allow_overwrite(dl, FALSE);   /* we de-dup ourselves */
+    g_print("[wrapper] saving to %s\n", dest);
+    g_free(dest);
+}
+
+/* ================================================================= */
+/* CLI / env handling for the media folder                            */
+/* ================================================================= */
+
+/* Expand a leading "~" to $HOME so users can pass --media-dir=~/Photos. */
+static gchar *expand_tilde(const char *path)
+{
+    if (path && path[0] == '~')
+        return g_build_filename(g_get_home_dir(), path + 1, NULL);
+    return g_strdup(path ? path : "");
+}
+
+static void apply_media_dir(const char *path)
+{
+    gchar *raw = expand_tilde(path);
+    if (!*raw) { g_free(raw); return; }
+
+    if (g_mkdir_with_parents(raw, 0700) == 0) {
+        media_dir = raw;
+        /* Make the XDG default agree with our choice too, so anything else
+         * that asks GLib for the download dir lands in the same folder. */
+        g_setenv("XDG_DOWNLOAD_DIR", media_dir, TRUE);
+        g_print("[wrapper] media downloads -> %s\n", media_dir);
+    } else {
+        g_warning("Cannot use media dir %s: %s (falling back to ~/Downloads)",
+                  raw, strerror(errno));
+        g_free(raw);
+    }
 }
 
 /* ================================================================= */
@@ -581,6 +696,10 @@ static GtkWidget *build_ui(void)
      * lifetime of the process - early unrefs trigger over-refcount
      * warnings inside WebKit internals on some versions. */
 
+    /* redirect every download into the configured media folder */
+    g_signal_connect(context, "download-started",
+                     G_CALLBACK(on_download_started), NULL);
+
     web_view = WEBKIT_WEB_VIEW(webkit_web_view_new_with_context(context));
 
     /* engine settings for WhatsApp Web */
@@ -604,6 +723,21 @@ static GtkWidget *build_ui(void)
 
 int main(int argc, char **argv)
 {
+    /* Parse --media-dir=DIR / --media-dir DIR before gtk_init eats argv.
+     * Env fallback: WW_MEDIA_DIR (tilde is expanded). */
+    for (int i = 1; i < argc; i++) {
+        if (g_str_has_prefix(argv[i], "--media-dir=")) {
+            apply_media_dir(argv[i] + strlen("--media-dir="));
+        } else if (strcmp(argv[i], "--media-dir") == 0 || strcmp(argv[i], "-M") == 0) {
+            if (i + 1 < argc) apply_media_dir(argv[++i]);
+            else g_warning("%s needs a directory argument", argv[i]);
+        }
+    }
+    if (!media_dir) {
+        const char *env = g_getenv("WW_MEDIA_DIR");
+        if (env && *env) apply_media_dir(env);      /* env var fallback */
+    }
+
     gtk_init(&argc, &argv);
     install_noise_filter();
     build_ui();

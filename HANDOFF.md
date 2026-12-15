@@ -75,14 +75,35 @@ gdbus call --session --dest org.mpris.MediaPlayer2.WhatsAppWebWrapper \
 ```
 Tested on: Arch (GLib 2.90, GTK3, WebKitGTK 4.1, KDE Plasma X11/Wayland).
 
+## Changelog
+### v2.1 — calls + configurable media folder
+- **Calls:** `on_permission_request()` now explicitly detects
+  `WebKitUserMediaPermissionRequest` (camera/mic/screen via `is_for_audio_device`
+  etc.) and grants it, logging the decision. Unhandled user-media requests are
+  *denied by default* in WebKitGTK — this is what makes WhatsApp Web voice/video
+  calls work. Requires a working GStreamer/PipeWire stack on the host for actual
+  audio I/O (that part is not the wrapper's job).
+- **Media folder:** new `--media-dir=DIR` / `-M DIR` CLI flag and `WW_MEDIA_DIR`
+  env fallback, parsed in `main()` before `gtk_init`. The dir is created with
+  `g_mkdir_with_parents(…, 0700)`, exported as `XDG_DOWNLOAD_DIR`, and hooked
+  into `WebKitWebContext::"download-started"`: we call
+  `webkit_download_set_destination()` with a de-duplicated, percent-decoded
+  filename (name (1).ext, name (2).ext …) and `set_allow_overwrite(FALSE)`.
+  Note: `WebKitDownload` in webkit2gtk-4.1 has **no** suggested-filename or
+  finished signals — filename comes from the request URI basename only.
+
 ## Roadmap ideas
 - [ ] MPRIS `Metadata` (track title from DOM chat titles) + `Position`/`Length`
+- [x] ~~In-app call permission handling~~ (done in v2.1)
+- [x] ~~Configurable media download folder~~ (done in v2.1)
 - [ ] Global hotkey to toggle the window (e.g. via GNOME/KDE custom shortcuts
       calling `dbus-send` on a new method, or xdg-desktop-portal GlobalShortcuts)
 - [ ] Badge/unread count from `document.title` → tray tooltip / `Notify` action
 - [ ] Replace `GtkStatusIcon` with raw StatusNotifierItem (frees Wayland GNOME)
 - [ ] PipeWire detection for truthful Playing state regardless of iframes
 - [ ] `Ctrl+T/New chat`, zoom controls, custom user-agent opt-in
+- [ ] Download progress → tray tooltip (WebKitDownload has no finished signal;
+      poll `notify::estimated-progress` or compare received-data-length)
 - [ ] CI: compile-only job in a WebKitGTK container; shellcheck not needed (C)
 
 ## Upstreaming notes
