@@ -1,0 +1,43 @@
+# WhatsApp Web Wrapper
+
+A small, dependency-light native Linux wrapper for WhatsApp Web — a single
+C file using **GTK 3 + WebKitGTK 4.1**. No Electron, no Node.js.
+
+## Features
+- Persistent profile (`~/.local/share/whatsapp-web-wrapper`) — stays logged in
+- Header bar with Back / Forward / Reload and live page-title sync
+- Opens external links (wa.me, api.whatsapp.com …) in the system browser
+- Notification & media permission requests handled natively
+- **System tray icon** (drawn at runtime with Cairo, no image assets needed) —
+  close-to-tray, click to toggle, right-click menu
+- **MPRIS2 over D-Bus** — keyboard media keys work; playback status reflects
+  the page's actual `<audio>/<video>` elements; Play/Pause really controls them
+- Single-instance via the MPRIS bus name (`WW_MULTI=1` overrides)
+
+## Build
+```bash
+make            # or: make clean && make
+sudo make install PREFIX=/usr    # system-wide (optional)
+make install PREFIX=$HOME/.local # per-user  (installs .desktop + icon too)
+```
+Requires `pkg-config gtk+-3.0 webkit2gtk-4.1` and a C compiler.
+
+## Run / test the media interface
+```bash
+./whatsapp-web-wrapper
+gdbus call --session --dest org.mpris.MediaPlayer2.WhatsAppWebWrapper \
+  --object-path /org/mpris/MediaPlayer2 \
+  --method org.freedesktop.DBus.Properties.GetAll org.mpris.MediaPlayer2.Player
+```
+
+## Known limitations
+- Media-key control inspects the top document only; media inside WhatsApp's
+  iframes may not be visible to it (status can read "Paused" during a note).
+- Tray icon uses `GtkStatusIcon`, which needs a StatusNotifier/AppIndicator
+  host on Wayland shells.
+
+See **HANDOFF.md** for architecture notes and development context.
+
+## License
+MIT — see LICENSE.
+# WA-Wrapper

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=WhatsApp
+Comment=Native Linux wrapper for WhatsApp Web
+Exec=whatsapp-web-wrapper
+Icon=whatsapp-web-wrapper
+Terminal=false
+Categories=Network;InstantMessaging;GTK;
+StartupWMClass=whatsapp-web-wrapper
+Keywords=chat;messenger;whatsapp;
