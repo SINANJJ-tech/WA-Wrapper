@@ -10,8 +10,10 @@ C file using **GTK 3 + WebKitGTK 4.1**. No Electron, no Node.js.
 - Notification & media permission requests handled natively
 - **In-app voice & video calls** — camera/microphone (`getUserMedia`/WebRTC)
   permission requests are recognised and granted, so WhatsApp Web calling works
-- **Configurable saved-media folder** — `--media-dir=DIR` (or `WW_MEDIA_DIR`
-  env var); all downloads land there with automatic `(1)`, `(2)` de-duplication
+- **Configurable saved-media folder** — pick it live with the 📁 button in the
+  header bar (saved to `~/.config/whatsapp-web-wrapper/config`), or override
+  per-run with `--media-dir=DIR` / `WW_MEDIA_DIR`. All downloads land there
+  with automatic `(1)`, `(2)` de-duplication
 - **System tray icon** (drawn at runtime with Cairo, no image assets needed) —
   close-to-tray, click to toggle, right-click menu
 - **MPRIS2 over D-Bus** — keyboard media keys work; playback status reflects
@@ -29,8 +31,9 @@ Requires `pkg-config gtk+-3.0 webkit2gtk-4.1` and a C compiler.
 ## Run / test the media interface
 ```bash
 ./whatsapp-web-wrapper                          # downloads go to ~/Downloads
-./whatsapp-web-wrapper --media-dir=~/Pictures/WhatsApp   # custom folder
-WW_MEDIA_DIR=~/Vault/wa-media ./whatsapp-web-wrapper     # via env var
+./whatsapp-web-wrapper --media-dir=~/Pictures/WhatsApp   # override for this run
+WW_MEDIA_DIR=~/Vault/wa-media ./whatsapp-web-wrapper     # override via env
+# or click the 📁 folder button in the header bar to choose permanently
 gdbus call --session --dest org.mpris.MediaPlayer2.WhatsAppWebWrapper \
   --object-path /org/mpris/MediaPlayer2 \
   --method org.freedesktop.DBus.Properties.GetAll org.mpris.MediaPlayer2.Player

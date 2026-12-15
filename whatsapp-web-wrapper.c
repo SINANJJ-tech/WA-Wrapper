@@ -15,9 +15,11 @@
  *   - Voice notes / calls: MediaSource, autoplay, JS enabled; camera and
  *     microphone (getUserMedia/WebRTC) permission requests are explicitly
  *     recognised and granted so in-app voice & video calls work
- *   - Saved media folder is configurable: --media-dir=DIR (or WW_MEDIA_DIR
- *     env var). Every web download is redirected there, with automatic
- *     "(1)", "(2)"... de-duplication. Default stays ~/Downloads.
+ *   - Saved media folder is configurable three ways: the folder button in
+ *     the header bar (persisted to ~/.config/whatsapp-web-wrapper/config),
+ *     --media-dir=DIR, or WW_MEDIA_DIR env var (higher priority wins).
+ *     Every web download is redirected there, with automatic "(1)", "(2)"
+ *     de-duplication. Default stays ~/Downloads.
  *   - System tray icon (drawn at runtime with Cairo, no image files needed);
  *     closing the window hides it to the tray instead of quitting
  *   - MPRIS2 D-Bus media player interface => keyboard media keys
@@ -281,16 +283,98 @@ static void apply_media_dir(const char *path)
     if (!*raw) { g_free(raw); return; }
 
     if (g_mkdir_with_parents(raw, 0700) == 0) {
+        g_free(media_dir);
         media_dir = raw;
         /* Make the XDG default agree with our choice too, so anything else
          * that asks GLib for the download dir lands in the same folder. */
         g_setenv("XDG_DOWNLOAD_DIR", media_dir, TRUE);
         g_print("[wrapper] media downloads -> %s\n", media_dir);
     } else {
-        g_warning("Cannot use media dir %s: %s (falling back to ~/Downloads)",
+        g_warning("Cannot use media dir %s: %s (keeping current setting)",
                   raw, strerror(errno));
         g_free(raw);
     }
+}
+
+/* ================================================================= */
+/* Persisted media-folder setting (GKeyFile config)                   */
+/* ================================================================= */
+
+static gchar *config_file_path(void)
+{
+    gchar *dir = g_build_filename(g_get_user_config_dir(),
+                                  "whatsapp-web-wrapper", NULL);
+    g_mkdir_with_parents(dir, 0700);
+    gchar *path = g_build_filename(dir, "config", NULL);
+    g_free(dir);
+    return path;
+}
+
+static gchar *load_saved_media_dir(void)
+{
+    GKeyFile *kf = g_key_file_new();
+    gchar *path = config_file_path();
+    gchar *result = NULL;
+    if (g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL) &&
+        g_key_file_has_key(kf, "core", "media_dir", NULL)) {
+        result = g_key_file_get_string(kf, "core", "media_dir", NULL);
+    }
+    g_free(path);
+    g_key_file_free(kf);
+    return result;
+}
+
+static void save_media_dir(const char *dir)
+{
+    GKeyFile *kf = g_key_file_new();
+    g_key_file_set_string(kf, "core", "media_dir", dir);
+    gchar *data = g_key_file_to_data(kf, NULL, NULL);
+    gchar *path = config_file_path();
+    if (!g_file_set_contents(path, data, -1, NULL))
+        g_warning("Could not save media-folder setting to %s", path);
+    g_free(path); g_free(data); g_key_file_free(kf);
+}
+
+/* Header-bar folder button: pick where downloaded media is stored. */
+static void on_btn_media_dir(GtkWidget *w, gpointer d)
+{
+    (void)d;
+    GtkWidget *dlg = gtk_file_chooser_dialog_new(
+        "Where should saved media go?", GTK_WINDOW(window),
+        GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER,
+        "_Cancel", GTK_RESPONSE_CANCEL,
+        "_Save here", GTK_RESPONSE_ACCEPT, NULL);
+
+    const char *start = media_dir ? media_dir : g_get_home_dir();
+    gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dlg), start);
+    gtk_file_chooser_set_do_overwrite_confirmation(
+        GTK_FILE_CHOOSER(dlg), TRUE);
+
+    /* Show what the current target is, above the picker. */
+    GtkWidget *area = gtk_dialog_get_content_area(GTK_DIALOG(dlg));
+    gchar *cur = media_dir
+        ? g_strdup_printf("Downloads are saved to:  %s", media_dir)
+        : g_strdup_printf("Downloads currently go to your system default (%s/Downloads)",
+                          g_get_home_dir());
+    GtkWidget *lbl = gtk_label_new(cur);
+    gtk_widget_set_halign(lbl, GTK_ALIGN_START);
+    gtk_widget_set_margin_start(lbl, 12);
+    gtk_widget_set_margin_top(lbl, 8);
+    gtk_box_pack_start(GTK_BOX(area), lbl, FALSE, FALSE, 0);
+    g_free(cur);
+
+    if (gtk_dialog_run(GTK_DIALOG(dlg)) == GTK_RESPONSE_ACCEPT) {
+        gchar *folder = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dlg));
+        if (folder && *folder) {
+            apply_media_dir(folder);              /* creates dir if needed */
+            if (media_dir) {
+                save_media_dir(media_dir);        /* persist across restarts */
+                gtk_widget_set_tooltip_text(w, media_dir);
+            }
+        }
+        g_free(folder);
+    }
+    gtk_widget_destroy(dlg);
 }
 
 /* ================================================================= */
@@ -669,9 +753,13 @@ static GtkWidget *build_ui(void)
     GtkWidget *back_btn   = gtk_button_new_from_icon_name("go-previous-symbolic", GTK_ICON_SIZE_BUTTON);
     GtkWidget *fwd_btn    = gtk_button_new_from_icon_name("go-next-symbolic",     GTK_ICON_SIZE_BUTTON);
     GtkWidget *reload_btn = gtk_button_new_from_icon_name("view-refresh-symbolic",GTK_ICON_SIZE_BUTTON);
+    GtkWidget *mdir_btn   = gtk_button_new_from_icon_name("folder-symbolic",     GTK_ICON_SIZE_BUTTON);
     gtk_widget_set_tooltip_text(back_btn, "Back");
     gtk_widget_set_tooltip_text(fwd_btn, "Forward");
     gtk_widget_set_tooltip_text(reload_btn, "Reload");
+    gtk_widget_set_tooltip_text(mdir_btn,
+        media_dir ? media_dir : "Choose where downloaded media is saved");
+    g_signal_connect(mdir_btn, "clicked", G_CALLBACK(on_btn_media_dir), NULL);
     g_signal_connect(back_btn,   "clicked", G_CALLBACK(on_btn_back),   NULL);
     g_signal_connect(fwd_btn,    "clicked", G_CALLBACK(on_btn_fwd),    NULL);
     g_signal_connect(reload_btn, "clicked", G_CALLBACK(on_btn_reload), NULL);
@@ -683,6 +771,7 @@ static GtkWidget *build_ui(void)
     gtk_header_bar_pack_start(GTK_HEADER_BAR(header), back_btn);
     gtk_header_bar_pack_start(GTK_HEADER_BAR(header), fwd_btn);
     gtk_header_bar_pack_start(GTK_HEADER_BAR(header), reload_btn);
+    gtk_header_bar_pack_start(GTK_HEADER_BAR(header), mdir_btn);
     gtk_header_bar_pack_start(GTK_HEADER_BAR(header), GTK_WIDGET(title_label));
 
     /* persistent WebKit context */
@@ -735,7 +824,12 @@ int main(int argc, char **argv)
     }
     if (!media_dir) {
         const char *env = g_getenv("WW_MEDIA_DIR");
-        if (env && *env) apply_media_dir(env);      /* env var fallback */
+        if (env && *env) {
+            apply_media_dir(env);                   /* env var beats config */
+        } else {
+            gchar *saved = load_saved_media_dir(); /* UI-persisted choice */
+            if (saved && *saved) { apply_media_dir(saved); g_free(saved); }
+        }
     }
 
     gtk_init(&argc, &argv);

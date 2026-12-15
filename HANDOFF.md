@@ -76,6 +76,17 @@ gdbus call --session --dest org.mpris.MediaPlayer2.WhatsAppWebWrapper \
 Tested on: Arch (GLib 2.90, GTK3, WebKitGTK 4.1, KDE Plasma X11/Wayland).
 
 ## Changelog
+### v2.2 — media folder in the UI
+- Folder button (`folder-symbolic`) in the header bar opens a
+  `GtkFileChooserDialog` (SELECT_FOLDER) showing the current target above the
+  picker; on accept it runs the same `apply_media_dir()` path used by the CLI
+  and persists the result.
+- Persistence: GKeyFile at `~/.config/whatsapp-web-wrapper/config`, key
+  `[core] media_dir`. Startup priority: **CLI flag > WW_MEDIA_DIR env >
+  saved config > system default (~/Downloads)**.
+- Gotcha: `apply_media_dir()` must `g_free()` the old `media_dir` before
+  reassignment — the UI can change it repeatedly at runtime.
+
 ### v2.1 — calls + configurable media folder
 - **Calls:** `on_permission_request()` now explicitly detects
   `WebKitUserMediaPermissionRequest` (camera/mic/screen via `is_for_audio_device`
